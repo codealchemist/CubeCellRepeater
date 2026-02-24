@@ -25,6 +25,10 @@ For ANSI color output, use PlatformIO's terminal monitor (`pio device monitor`) 
 
 > **Note:** Re-sending packets causes the original sender to assume the packet is in the mesh, even if no other node is in range of the repeater.
 
+## Tested devices
+
+[CubeCell HTCC-AB02A](https://heltec.org/project/htcc-ab02a/)
+
 ## Configuration
 
 All user-facing configuration is in `src/main.h` and `src/channel_psks.h`.
