@@ -1,71 +1,126 @@
 # CubeCellRepeater
 
-This is the code for a simple repeater node for the meshtastic project: https://github.com/meshtastic (https://www.meshtastic.org)
-The Meshtastic project is in no way affiliated with or respnsible for the CubeCellRepeater project.
+A simple Meshtastic packet repeater for the Heltec CubeCell (ASR650x) LoRa modules.
 
-To be compatible with meshtastic project, portions of their code was used.
-(c) Copyright Meshtastic Project (and others).
+This project is not affiliated with or endorsed by the [Meshtastic project](https://www.meshtastic.org). Portions of the Meshtastic firmware source were used for compatibility. (c) Copyright Meshtastic Project (and others).
 
-Hardware:
-The actual node can be one of the LoRa CubeCell nodes by Heltec Automation: https://github.com/HelTecAutomation/ASR650x-Arduino/
+## Hardware
 
-Notes:
+Any Heltec CubeCell LoRa node: https://github.com/HelTecAutomation/ASR650x-Arduino/
 
-Intended for use with the platform.io IDE. Serial output speed is 115200.
-See the provided platformio.ini for built-in environments. Default is cubecell_board.
+## Building
 
-Will repeat packets ONCE with HopLimit reduced by one. To prevent flooding the last 64 repeated packets will not be repeated again.
-If the HopLimit was already 0, the packet will not be repeated.
+Intended for use with [PlatformIO](https://platformio.org/). Default environment is `cubecell_board`.
 
-Keep in mind that re-sending packets will cause the initial sender to assume that the packet is "received" or at least in the mesh.
-If no other meshtastic node is in range of either the node or the repeater, the message will still be shown as received. 
+Serial monitor speed: **115200 baud**.
 
-Will work with most packets meeting the radio settings, but the serial output is based on the assumption that the node receives meshtastic packets.
-Minimum size for none-Meshtastic packets is 16 bytes.
+For ANSI color output, use PlatformIO's terminal monitor (`pio device monitor`) rather than the VSCode Serial Monitor extension. `monitor_filters = direct` is already set in `platformio.ini`.
 
-The node can decode meshtastic packets meeting some requirements:
-- they key is the default meshtastic key or provided by you (see main.h)
-- the packets are sent over channel 0, primary channel. This should already be true for all telemetry, node info, traces and DM.
+## How it works
 
-## main.h
-"#define SILENT" in main.h to stop serial output.
+- Listens for LoRa packets and repeats each unseen packet with `hop_limit` decremented by 1
+- Packets with `hop_limit == 0` are not repeated
+- The last 64 packet IDs are stored to prevent re-repeating the same packet
+- Up to 8 packets can queue for transmission simultaneously
 
-"#define CC_MONITOR_ONLY true" to stop repeating packets and just monitor the traffic via serial output.
+> **Note:** Re-sending packets causes the original sender to assume the packet is in the mesh, even if no other node is in range of the repeater.
 
-"#define CC_SIGNAL_NEOPIXEL" or "#define CC_SIGNAL_GPIO13" to activate visual signalization of received and transmitted packets (green/red).
-Comment the #define to stop visual signals.
+## Configuration
 
-You can modify the radio settings in main.h (e.g using a preset, but selecting an alternate frequency slot. Or using your own freq/sf/cr settings).
+All user-facing configuration is in `src/main.h` and `src/channel_psks.h`.
 
-List of meshtastic-supported regions:
+### Channel (`src/channel_psks.h`)
 
-- United States meshtastic_Config_LoRaConfig_RegionCode_US
-- European Union 433mhz meshtastic_Config_LoRaConfig_RegionCode_EU_433
-- European Union 868mhz (default) meshtastic_Config_LoRaConfig_RegionCode_EU_868
-- China meshtastic_Config_LoRaConfig_RegionCode_CN
-- Japan meshtastic_Config_LoRaConfig_RegionCode_JP
-- Australia / New Zealand meshtastic_Config_LoRaConfig_RegionCode_ANZ
-- Korea meshtastic_Config_LoRaConfig_RegionCode_KR
-- Taiwan meshtastic_Config_LoRaConfig_RegionCode_TW
-- Russia meshtastic_Config_LoRaConfig_RegionCode_RU
-- India meshtastic_Config_LoRaConfig_RegionCode_IN
-- New Zealand 865mhz meshtastic_Config_LoRaConfig_RegionCode_NZ_865
-- Thailand meshtastic_Config_LoRaConfig_RegionCode_TH
-- WLAN Band meshtastic_Config_LoRaConfig_RegionCode_LORA_24
-- Ukraine 433mhz meshtastic_Config_LoRaConfig_RegionCode_UA_433
-- Ukraine 868mhz meshtastic_Config_LoRaConfig_RegionCode_UA_868
-- Malaysia 433mhz meshtastic_Config_LoRaConfig_RegionCode_MY_433
-- Malaysia 919mhz meshtastic_Config_LoRaConfig_RegionCode_MY_919
-- Singapore 923mhz meshtastic_Config_LoRaConfig_RegionCode_SG_923
+Add your channel name and base64 PSK to the lookup table:
 
-For lora modem settings you should always try the default (LongFast), it's proven to be THE setting to go for.
-If you want to try other presets, here is the list:
+```c
+static const ChannelPSKEntry CHANNEL_PSKS[] = {
+  { "MyChannel", "<base64 PSK from Meshtastic app>" },
+  { "LongFast",  "AQ==" },  // Meshtastic default
+};
+```
 
-- meshtastic_Config_LoRaConfig_ModemPreset_SHORT_FAST
-- meshtastic_Config_LoRaConfig_ModemPreset_SHORT_SLOW
-- meshtastic_Config_LoRaConfig_ModemPreset_MEDIUM_FAST
-- meshtastic_Config_LoRaConfig_ModemPreset_MEDIUM_SLOW
-- meshtastic_Config_LoRaConfig_ModemPreset_LONG_FAST      (default)
-- meshtastic_Config_LoRaConfig_ModemPreset_LONG_MODERATE
-- meshtastic_Config_LoRaConfig_ModemPreset_LONG_SLOW
-- meshtastic_Config_LoRaConfig_ModemPreset_VERY_LONG_SLOW
+Set `CC_CHANNEL_NAME` in `main.h` to match the channel name you want to use.
+The PSK is used to compute the channel hash for filtering. Use the channel sharing URL from the Meshtastic app to obtain the base64 PSK.
+
+### Feature flags (`src/main.h`)
+
+| Define               | Default           | Description                                                      |
+| -------------------- | ----------------- | ---------------------------------------------------------------- |
+| `CC_CHANNEL_NAME`    | `"YOUR_CHANNEL"`  | Channel name to use (must match an entry in `channel_psks.h`)    |
+| `CC_CHANNEL_FILTER`  | `true`            | Only repeat packets matching the configured channel's hash       |
+| `CC_MONITOR_ONLY`    | `false`           | Receive and log packets without transmitting                     |
+| `CC_PACKET_LOG`      | `true`            | Log per-packet info to serial (from/to/RSSI/SNR/hop/status)      |
+| `CC_COLOR_LOG`       | `true`            | Colorize packet status in serial output (requires ANSI terminal) |
+| `SILENT`             | _(commented out)_ | Suppress all serial output                                       |
+| `CC_SIGNAL_NEOPIXEL` | _(active)_        | Blink RGB LED green on RX, red on TX (HTCC-AB02)                 |
+| `CC_SIGNAL_GPIO13`   | _(commented out)_ | Use GPIO13 LED instead (HTCC-AB02A)                              |
+
+### Radio settings
+
+```c
+#define CC_MY_REGION      meshtastic_Config_LoRaConfig_RegionCode_ANZ
+#define CC_MY_LORA_PRESET meshtastic_Config_LoRaConfig_ModemPreset_LONG_FAST
+#define CC_LORA_USE_PRESET true   // set false to use manual BW/SF/CR below
+#define CC_MY_LORA_FREQ   919.875 // override frequency (MHz), 0 to calculate from channel slot
+#define CC_MY_LORA_POWER  20      // TX power in dBm (0 = region max)
+#define CC_MAX_POWER      22      // hard cap; CubeCell absolute max is 22 dBm
+```
+
+### Serial log format
+
+Each received packet logs one line:
+
+```
+[PKT] id=7D3A1308 from=49B79878 to=FFFFFFFF ch=85 hop=3/3 next=00 relay=78 RSSI=-20 SNR=5 len=12 [REPEAT]
+```
+
+Status tags and their meaning:
+
+| Tag          | Meaning                                   |
+| ------------ | ----------------------------------------- |
+| `[REPEAT]`   | Packet queued for retransmission          |
+| `[SEEN]`     | Packet ID already in cache, ignored       |
+| `[HOP0]`     | hop_limit was 0, not repeated             |
+| `[FILTERED]` | Channel hash does not match, not repeated |
+
+A `----` separator follows each packet. A `====` separator follows a successful transmission.
+
+With `CC_COLOR_LOG true`, status tags are color-coded (green/yellow/red) — requires an ANSI-capable terminal.
+
+## Supported regions
+
+| Region                  | Code                                              |
+| ----------------------- | ------------------------------------------------- |
+| United States           | `meshtastic_Config_LoRaConfig_RegionCode_US`      |
+| EU 433 MHz              | `meshtastic_Config_LoRaConfig_RegionCode_EU_433`  |
+| EU 868 MHz              | `meshtastic_Config_LoRaConfig_RegionCode_EU_868`  |
+| China                   | `meshtastic_Config_LoRaConfig_RegionCode_CN`      |
+| Japan                   | `meshtastic_Config_LoRaConfig_RegionCode_JP`      |
+| Australia / New Zealand | `meshtastic_Config_LoRaConfig_RegionCode_ANZ`     |
+| Korea                   | `meshtastic_Config_LoRaConfig_RegionCode_KR`      |
+| Taiwan                  | `meshtastic_Config_LoRaConfig_RegionCode_TW`      |
+| Russia                  | `meshtastic_Config_LoRaConfig_RegionCode_RU`      |
+| India                   | `meshtastic_Config_LoRaConfig_RegionCode_IN`      |
+| New Zealand 865 MHz     | `meshtastic_Config_LoRaConfig_RegionCode_NZ_865`  |
+| Thailand                | `meshtastic_Config_LoRaConfig_RegionCode_TH`      |
+| Ukraine 433 MHz         | `meshtastic_Config_LoRaConfig_RegionCode_UA_433`  |
+| Ukraine 868 MHz         | `meshtastic_Config_LoRaConfig_RegionCode_UA_868`  |
+| Malaysia 433 MHz        | `meshtastic_Config_LoRaConfig_RegionCode_MY_433`  |
+| Malaysia 919 MHz        | `meshtastic_Config_LoRaConfig_RegionCode_MY_919`  |
+| 2.4 GHz (SX128x only)   | `meshtastic_Config_LoRaConfig_RegionCode_LORA_24` |
+
+## Modem presets
+
+LongFast is the Meshtastic default and recommended starting point.
+
+| Preset                                                           |
+| ---------------------------------------------------------------- |
+| `meshtastic_Config_LoRaConfig_ModemPreset_SHORT_FAST`            |
+| `meshtastic_Config_LoRaConfig_ModemPreset_SHORT_SLOW`            |
+| `meshtastic_Config_LoRaConfig_ModemPreset_MEDIUM_FAST`           |
+| `meshtastic_Config_LoRaConfig_ModemPreset_MEDIUM_SLOW`           |
+| `meshtastic_Config_LoRaConfig_ModemPreset_LONG_FAST` _(default)_ |
+| `meshtastic_Config_LoRaConfig_ModemPreset_LONG_MODERATE`         |
+| `meshtastic_Config_LoRaConfig_ModemPreset_LONG_SLOW`             |
+| `meshtastic_Config_LoRaConfig_ModemPreset_VERY_LONG_SLOW`        |
