@@ -2,33 +2,49 @@
 #include <Arduino.h>
 
 //#define SILENT              // turn off serial output
-#define CC_MY_NODE_NUM      0xC00BCE11
-#define CC_MY_REGION        meshtastic_Config_LoRaConfig_RegionCode_EU_868     // see regions[] below
+// #define CC_MY_NODE_NUM      0xC00BCE11
+#define CC_MY_REGION        meshtastic_Config_LoRaConfig_RegionCode_ANZ     // see regions[] below
 #define CC_MY_LORA_PRESET   meshtastic_Config_LoRaConfig_ModemPreset_LONG_FAST // LONG FAST is default preset
 #define CC_LORA_USE_PRESET  true   // set true to use modem preset
-#define CC_CHANNEL_NAME     "LongFast"
+// #define CC_CHANNEL_NAME     "LongFast"
+#define CC_CHANNEL_NAME     "YOUR_CHANNEL" // set this to your desired channel name, or leave as "LongFast" to use the default public channel
 #define CC_CHANNEL_SLOT     0  // "0" for calculated slot. Any other number = chosen slot. Count starts with 1.
 
 #define CC_MY_LORA_BW       125.0   // use these settings, if not using a modem preset
 #define CC_MY_LORA_SF       9
 #define CC_MY_LORA_CR       5
 #define CC_MY_LORA_POWER    20      // 0 = max legal power for region
-#define CC_MY_LORA_FREQ     0.0     // if you want to override frequency calculation: Freq in MHz (e.g. 869.4)
+#define CC_MY_LORA_FREQ     919.875 // override frequency calculation: Freq in MHz (match Heltec V4 at 919.875)
 
 #define CC_MAX_POWER        22      // TX power setting. Absolute Max for CubeCell is 22, enforced by RadioLib.
 
 #define CC_MONITOR_ONLY     false   // set true to suppress transmitting of packets (just monitor the traffic)
+#define CC_PACKET_LOG       true    // set true to log per-packet info to serial (from/to/RSSI/SNR etc.)
+#define CC_CHANNEL_FILTER   true    // set true to only repeat packets matching CC_CHANNEL_NAME's channel hash
+#define CC_COLOR_LOG        true    // set true to colorize packet status in serial monitor (requires ANSI terminal)
+
+#if CC_COLOR_LOG
+  #define ANSI_GREEN  "\033[32m"
+  #define ANSI_YELLOW "\033[33m"
+  #define ANSI_RED    "\033[31m"
+  #define ANSI_RESET  "\033[0m"
+#else
+  #define ANSI_GREEN  ""
+  #define ANSI_YELLOW ""
+  #define ANSI_RED    ""
+  #define ANSI_RESET  ""
+#endif
 
 #define CC_SIGNAL_NEOPIXEL  // signal received packets with a green blink, signal transmits with red blink 
 //#define CC_SIGNAL_GPIO13  // signal received packets with the green LED on HTCC-AB02A
                             // http://community.heltec.cn/t/htcc-ab02a-has-a-secret-green-led/3092/7
 
 #define MAX_ID_LIST         64 // number of stored packet IDs to prevent unnecesary repeating
-#define MAX_NODE_LIST       20 // number of stored known nodes
 #define MAX_TX_QUEUE        8 // max number of packets which can be waiting for transmission
 
 /// 16 bytes of random PSK for our _public_ default channel that all devices power up on (AES128)
 /// Meshtastic default key (AQ==):
+static const char DEFAULT_PSK_B64[] = "AQ==";
 static const uint8_t mypsk[] = {0xd4, 0xf1, 0xbb, 0x3a, 0x20, 0x29, 0x07, 0x59,
                                 0xf0, 0xbc, 0xff, 0xab, 0xcf, 0x4e, 0x69, 0x01};
 // No Crypto = all zero
@@ -36,9 +52,15 @@ static const uint8_t mypsk[] = {0xd4, 0xf1, 0xbb, 0x3a, 0x20, 0x29, 0x07, 0x59,
 #ifndef SILENT
     #define MSG(...) Serial.printf(__VA_ARGS__)
     #define MSGFLOAT(a,b) Serial.print(a); Serial.print(b)
+    #if CC_PACKET_LOG
+        #define PMSG(...) Serial.printf(__VA_ARGS__)
+    #else
+        #define PMSG(...)
+    #endif
 #else
     #define MSG(...)
     #define MSGFLOAT(a,b)
+    #define PMSG(...)
 #endif
 
 #define PACKET_FLAGS_HOP_LIMIT_MASK 0x07
@@ -126,20 +148,8 @@ public:
     bool add(uint32_t id);
 } msgID;
 
-class NodeStoreClass {
-private:
-    meshtastic_NodeInfo nodeDB[MAX_NODE_LIST];
-    void add(meshtastic_NodeInfo* Node);
-public:
-    void clear(void);
-    void update(meshtastic_NodeInfo* Node);
-    // get the short name of the node. "" if unknown.
-    char* get(uint32_t num);
-} NodeDB;
-
 CryptoKey psk;
-meshtastic_MeshPacket mp;
-meshtastic_NodeInfo theNode;
+uint8_t channelHash = 0;
 bool repeatPacket = false;
 int err = RADIOLIB_ERR_NONE;
 bool PacketReceived = false;
@@ -164,9 +174,6 @@ void ISR_dio1Action(void) {
 void MCU_deepsleep(void);
 void startReceive(void);
 bool perhapsSend(Packet_t* p);
-bool perhapsDecode(Packet_t* p);
-void printPacket(void);
-void printVariants(void);
 
 void signalizeRX_ON(void);
 void signalizeTX_ON(void);
@@ -201,31 +208,6 @@ void init_signalize(void);
 #define PACKET_FLAGS_HOP_MASK 0x07
 #define PACKET_FLAGS_WANT_ACK_MASK 0x08
 #define PACKET_FLAGS_VIA_MQTT_MASK 0x10
-
-/// helper function for encoding a record as a protobuf, any failures to encode are fatal and we will panic
-/// returns the encoded packet size
-size_t pb_encode_to_bytes(uint8_t *destbuf, size_t destbufsize, const pb_msgdesc_t *fields, const void *src_struct)
-{
-    pb_ostream_t stream = pb_ostream_from_buffer(destbuf, destbufsize);
-    if (!pb_encode(&stream, fields, src_struct)) {
-        MSG("[ERROR]Panic: can't encode protobuf reason='%s'\n", PB_GET_ERROR(&stream));
-        //assert(0); // If this assert fails it probably means you made a field too large for the max limits specified in mesh.options
-    } else {
-        return stream.bytes_written;
-    }
-}
-
-/// helper function for decoding a record as a protobuf, we will return false if the decoding failed
-bool pb_decode_from_bytes(const uint8_t *srcbuf, size_t srcbufsize, const pb_msgdesc_t *fields, void *dest_struct)
-{
-    pb_istream_t stream = pb_istream_from_buffer(srcbuf, srcbufsize);
-    if (!pb_decode(&stream, fields, dest_struct)) {
-        MSG("[ERROR]Can't decode protobuf reason='%s', pb_msgdesc %p\n", PB_GET_ERROR(&stream), fields);
-        return false;
-    } else {
-        return true;
-    }
-}
 
 #define RDEF(name, freq_start, freq_end, duty_cycle, spacing, power_limit, audio_permitted, frequency_switching, wide_lora)      \
     {                                                                                                                            \
@@ -389,41 +371,6 @@ uint32_t hash(const char *str)
         hash = ((hash << 5) + hash) + (unsigned char)c; 
 
     return hash;
-}
-
-/** A channel number (index into the channel table)
- */
-typedef uint8_t ChannelIndex;
-
-/** A low quality hash of the channel PSK and the channel name.  created by generateHash(chIndex)
- * Used as a hint to limit which PSKs are considered for packet decoding.
- */
-typedef uint8_t ChannelHash;
-
-uint8_t xorHash(const uint8_t *p, size_t len)
-{
-    uint8_t code = 0;
-    for (size_t i = 0; i < len; i++)
-        code ^= p[i];
-    return code;
-}
-
-/** Given a channel number, return the (0 to 255) hash for that channel.
- * The hash is just an xor of the channel name followed by the channel PSK being used for encryption
- * If no suitable channel could be found, return -1
- */
-
-int16_t generateHash(const char *name)
-{
-   /* auto k = getKey(channelNum);
-    if (k.length < 0)
-        return -1; // invalid
-    else {*/
-        //const char *name = getName(channelNum);
-        uint8_t h = xorHash((const uint8_t *)name, strlen(name));
-        h ^= xorHash(psk.bytes, psk.length);
-        return h;
-    //}
 }
 
 uint32_t getPacketTime(uint32_t pl)
